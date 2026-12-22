@@ -102,6 +102,13 @@ pub struct VelloBackend<C: WgpuContextProvider + Send + Sync> {
     diag_frame: std::sync::atomic::AtomicU64,
 }
 
+/// The page's canvas colour over the white of the window, which a translucent one lets through.
+fn over_white(canvas: Option<(f32, f32, f32, f32)>) -> Color {
+    let (r, g, b, a) = canvas.unwrap_or((1.0, 1.0, 1.0, 1.0));
+    let [r, g, b] = [r, g, b].map(|c| c * a + 1.0 - a);
+    Color::new([r, g, b, 1.0])
+}
+
 impl<C: WgpuContextProvider + Send + Sync> VelloBackend<C> {
     pub fn new(context: Arc<C>) -> Result<Self> {
         // Only the `Area` (analytic coverage) pipelines: every render here uses it - it is sharper
@@ -155,7 +162,7 @@ impl<C: WgpuContextProvider + Send + Sync> VelloBackend<C> {
         Arc::clone(&self.resources)
     }
 
-    fn render_to_surface(&self, surface: &VelloSurface, scene: &Scene) -> Result<()> {
+    fn render_to_surface(&self, surface: &VelloSurface, scene: &Scene, base_color: Color) -> Result<()> {
         let (_texture, texture_view) = self
             .context
             .get_texture(surface.texture_store_id)
@@ -167,7 +174,7 @@ impl<C: WgpuContextProvider + Send + Sync> VelloBackend<C> {
             scene,
             &texture_view,
             &RenderParams {
-                base_color: Color::WHITE,
+                base_color,
                 width: surface.size.width,
                 height: surface.size.height,
                 antialiasing_method: vello::AaConfig::Area,
@@ -372,7 +379,11 @@ impl<C: WgpuContextProvider + Send + Sync> RenderBackend for VelloBackend<C> {
             .as_any_mut()
             .downcast_mut::<VelloSurface>()
             .ok_or_else(|| anyhow!("VelloBackend used with non-vello surface"))?;
-        self.render_to_surface(s, &scene)?;
+        let canvas = ctx
+            .paint_scene()
+            .and_then(|scene| scene.downcast_ref::<PaintScene>())
+            .and_then(|scene| scene.canvas);
+        self.render_to_surface(s, &scene, over_white(canvas))?;
         s.frame_id = s.frame_id.wrapping_add(1);
 
         Ok(())
@@ -525,5 +536,17 @@ impl ErasedSurface for VelloSurface {
     }
     fn size(&self) -> SurfaceSize {
         self.size
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_canvas_colour_is_laid_over_white() {
+        assert_eq!(over_white(None), Color::WHITE);
+        assert_eq!(over_white(Some((0.0, 0.5, 1.0, 1.0))), Color::new([0.0, 0.5, 1.0, 1.0]));
+        assert_eq!(over_white(Some((0.0, 0.0, 0.0, 0.5))), Color::new([0.5, 0.5, 0.5, 1.0]));
     }
 }

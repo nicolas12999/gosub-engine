@@ -3415,6 +3415,7 @@ fn pipeline_build_scene(
     };
     let painter = Painter::new(Arc::clone(&layer_list), rasterizer.and_then(|r| r.font_system())).with_scale(scale);
     let commands = painter.paint_all(&state);
+    let canvas = gosub_render_pipeline::tiler::canvas_color(&*layer_list.layout_tree.render_tree.doc);
 
     SceneCache {
         layer_list,
@@ -3422,6 +3423,7 @@ fn pipeline_build_scene(
             commands,
             media_store,
             page_height,
+            canvas,
         },
     }
 }

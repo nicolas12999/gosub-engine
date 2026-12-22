@@ -1909,6 +1909,8 @@ pub struct CssProperties {
     /// This element's values for registered custom properties that do not inherit. They are
     /// not in `custom`, which is handed down, so a child is back at their initial values.
     pub custom_local: Vec<(String, CssValue)>,
+    /// Whether this element's `color-scheme` names `dark`, declared or inherited.
+    pub(crate) dark_scheme: bool,
     /// The node this map was computed for, so that the next element down can tell whether the
     /// map it was handed is really its parent's.
     pub(crate) node: Option<NodeId>,
@@ -1959,6 +1961,7 @@ impl CssProperties {
             custom: Arc::new(HashMap::new()),
             registry: None,
             custom_local: Vec::new(),
+            dark_scheme: false,
             font_size_px: DEFAULT_FONT_SIZE_PX,
             root_font_size_px: DEFAULT_FONT_SIZE_PX,
             line_height_px: DEFAULT_LINE_HEIGHT_PX,

@@ -758,6 +758,7 @@ declare_props! {
     Opacity,
     MixBlendMode,
     Resize,
+    Appearance,
     ScrollbarWidth,
     AspectRatio,
     TextWrap,
@@ -991,6 +992,8 @@ pub struct BoxGroup {
     pub mix_blend_mode: Arc<str>,
     /// Kept as text: the resize set is the layouter's control machinery's.
     pub resize: Arc<str>,
+    /// `appearance: none`: a form control without the parts the engine draws in it.
+    pub appearance_none: bool,
     /// `None` unless a plain number was given, which is the only form taffy takes.
     pub scrollbar_width: Option<f32>,
     pub aspect_ratio: AspectRatio,
@@ -1570,6 +1573,8 @@ impl ComputedStyle {
                 opacity: 1.0,
                 mix_blend_mode: Arc::from("normal"),
                 resize: Arc::from("none"),
+                // Not the initial value: that is `none`, but the UA sheet gives every control `auto`.
+                appearance_none: false,
                 scrollbar_width: None,
                 aspect_ratio: AspectRatio::Auto,
                 text_wrap: TextWrap::Wrap,

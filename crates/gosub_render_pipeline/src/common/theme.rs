@@ -41,8 +41,13 @@ pub struct SelectTheme {
     pub check: &'static str,
 }
 
+/// The tokens for the scheme this thread draws in.
 pub fn select_theme() -> SelectTheme {
-    if is_dark() {
+    select_theme_in(is_dark())
+}
+
+pub fn select_theme_in(dark: bool) -> SelectTheme {
+    if dark {
         SelectTheme {
             popup_bg: Color::from_rgb8(0x2b, 0x2b, 0x2b),
             popup_border: Color::from_rgb8(0x4a, 0x4a, 0x4a),

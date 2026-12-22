@@ -341,49 +341,11 @@ mod tests {
     /// each pixel, row by row. `None` when there is no wgpu adapter; anything that fails after
     /// that fails the test.
     fn render(cmd: &Text) -> Option<Vec<[u8; 4]>> {
-        use vello::{wgpu, AaConfig, AaSupport, RenderParams, Renderer, RendererOptions};
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
-        let mut renderer = Renderer::new(
-            &device,
-            RendererOptions {
-                antialiasing_support: AaSupport::all(),
-                ..Default::default()
-            },
-        )
-        .expect("renderer");
         let (w, h) = (200, 120);
         let mut scene = Scene::new();
         let surface = Dimension::new(f64::from(w), f64::from(h));
         do_paint_text(&mut scene, cmd, surface, Affine::IDENTITY, 1.0, &MediaStore::new()).expect("paint text");
-        let target = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("text-shadow-test"),
-            size: wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let view = target.create_view(&Default::default());
-        let params = RenderParams {
-            base_color: vello::peniko::Color::TRANSPARENT,
-            width: w,
-            height: h,
-            antialiasing_method: AaConfig::Area,
-        };
-        renderer
-            .render_to_texture(&device, &queue, &scene, &view, &params)
-            .expect("render");
-        let bytes = crate::gpu_tiles::tests::read_back(&device, &queue, &target, w, h);
-        Some(bytes.as_chunks::<4>().0.to_vec())
+        crate::gpu_tiles::tests::render_scene(&scene, w, h)
     }
 
     /// Rows `from..to` of a 200px wide surface.

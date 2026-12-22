@@ -498,10 +498,8 @@ impl TileList {
         let max_cols = (page_w / tile_w).ceil().max(0.0) as usize;
         let max_rows = (page_h / tile_h).ceil().max(0.0) as usize;
 
-        // The whole canvas is painted with the background color of the html node, falling back to body.
         let doc = self.layer_list.layout_tree.render_tree.doc.as_ref();
-        let bgcolor = get_background_color_from_node(doc.html_node_id(), doc)
-            .or_else(|| get_background_color_from_node(doc.body_node_id(), doc));
+        let bgcolor = canvas_color(doc);
 
         let layer_list = self.layer_list.layers.read();
         let mut layers = Vec::new();
@@ -741,6 +739,13 @@ fn decoration_reach(text: &gosub_interface::style::InheritedGroup) -> f64 {
         underline_offset: text.text_underline_offset,
     };
     f64::from(decoration.reach(text.font_size))
+}
+
+/// The colour of the whole canvas, as RGBA in `0.0..=1.0`: the background of the html node,
+/// falling back to body (css-backgrounds-3 §2.11.1). `None` when neither has one.
+pub fn canvas_color(doc: &dyn PipelineDocument) -> Option<(f32, f32, f32, f32)> {
+    get_background_color_from_node(doc.html_node_id(), doc)
+        .or_else(|| get_background_color_from_node(doc.body_node_id(), doc))
 }
 
 fn get_background_color_from_node(node_id: Option<NodeId>, doc: &dyn PipelineDocument) -> Option<(f32, f32, f32, f32)> {

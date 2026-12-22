@@ -5299,6 +5299,72 @@ mod rendertree_from_engine {
         assert_eq!(color_in(ColorScheme::Light), Color::rgba(1, 2, 3, 255));
     }
 
+    /// The canvas takes the background of the root element, or the body's when that has none.
+    #[test]
+    fn the_canvas_takes_the_root_background_or_the_body_one() {
+        let canvas = |css: &str| {
+            let html = format!("<html><head><style>{css}</style></head><body>x</body></html>");
+            let mut doc = html_compile::<Config>(&html);
+            doc.add_stylesheet(Css3System::load_default_useragent_stylesheet());
+            crate::tiler::canvas_color(&GosubDocumentAdapter::<Config>::new(Arc::new(doc)))
+        };
+        let (red, blue) = (Some((1.0, 0.0, 0.0, 1.0)), Some((0.0, 0.0, 1.0, 1.0)));
+        assert_eq!(canvas(""), None);
+        assert_eq!(canvas("body { background: red }"), red);
+        assert_eq!(canvas("html { background: blue } body { background: red }"), blue);
+    }
+
+    /// In the dark scheme the user-agent sheet draws a control dark only where the page's
+    /// `color-scheme` says it has a dark version. One that does not may set a light background and
+    /// leave the text to the sheet.
+    #[test]
+    fn controls_are_dark_only_on_a_page_with_a_dark_scheme() {
+        use crate::common::document::pipeline_doc::PipelineDocument as _;
+        use gosub_css3::media_query::{set_media_environment, ColorScheme, MediaEnvironment};
+        use gosub_interface::style::Color;
+
+        let text_colour = |scheme: ColorScheme, css: &'static str| {
+            std::thread::spawn(move || {
+                set_media_environment(MediaEnvironment {
+                    color_scheme: scheme,
+                    ..MediaEnvironment::default()
+                });
+                let html = format!(
+                    r#"<html><head><style>{css}</style></head><body><select id="t"><option>x</select></body></html>"#
+                );
+                let mut doc = html_compile::<Config>(&html);
+                doc.add_stylesheet(Css3System::load_default_useragent_stylesheet());
+                let adapter = GosubDocumentAdapter::<Config>::new(Arc::new(doc));
+                let root = adapter.doc.root();
+                let id = find_node_by_id_attr(&adapter.doc, root, "t").expect("#t");
+                adapter.computed_style(id).inherited.color
+            })
+            .join()
+            .expect("the styling thread")
+        };
+        let light = Color::rgba(0x11, 0x11, 0x11, 255);
+        let dark = Color::rgba(0xee, 0xee, 0xee, 255);
+        for (css, expected) in [
+            ("", light),
+            ("select { background: white }", light),
+            (":root { color-scheme: light }", light),
+            (":root { color-scheme: dark }", dark),
+            (":root { color-scheme: light dark }", dark),
+            (
+                "@media (prefers-color-scheme: dark) { html { color-scheme: dark } }",
+                dark,
+            ),
+            (":root { color-scheme: dark } body { color-scheme: light }", light),
+            (
+                "html { color-scheme: dark !important } html { color-scheme: light }",
+                dark,
+            ),
+        ] {
+            assert_eq!(text_colour(ColorScheme::Dark, css), expected, "{css}");
+            assert_eq!(text_colour(ColorScheme::Light, css), light, "light, {css}");
+        }
+    }
+
     /// Lay `html` out in an 800x600 viewport and return the border box of each element whose
     /// `id` is in `ids`, in that order.
     fn border_boxes(html: &str, ids: &[&str]) -> Vec<crate::common::geo::Rect> {

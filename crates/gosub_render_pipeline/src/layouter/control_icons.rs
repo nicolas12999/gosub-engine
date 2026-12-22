@@ -75,9 +75,10 @@ fn radio_svg(checked: bool, disabled: bool) -> String {
     )
 }
 
-/// Dropdown chevron (16px box, 2px stroke); `muted` for a disabled control.
-pub fn chevron(store: &MediaStore, muted: bool) -> Option<MediaId> {
-    let t = crate::common::theme::select_theme();
+/// Dropdown chevron (16px box, 2px stroke), for a control whose text is light on dark or the
+/// other way round; `muted` for a disabled one.
+pub fn chevron(store: &MediaStore, dark: bool, muted: bool) -> Option<MediaId> {
+    let t = crate::common::theme::select_theme_in(dark);
     let color = if muted { t.icon_muted } else { t.icon };
     let svg = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4 6.2 8 10.2 12 6.2" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##

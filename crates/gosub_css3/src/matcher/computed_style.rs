@@ -1328,6 +1328,7 @@ static ENGINE_LONGHANDS: &[(LonghandId, Prop, u16)] = &[
     (LonghandId::Opacity, Prop::Opacity, G_BOX),
     (LonghandId::MixBlendMode, Prop::MixBlendMode, G_BOX),
     (LonghandId::Resize, Prop::Resize, G_BOX),
+    (LonghandId::Appearance, Prop::Appearance, G_BOX),
     (LonghandId::ScrollbarWidth, Prop::ScrollbarWidth, G_BOX),
     (LonghandId::AspectRatio, Prop::AspectRatio, G_BOX),
     (LonghandId::TextWrapMode, Prop::TextWrap, G_BOX),
@@ -2039,6 +2040,10 @@ fn resolve_box(map: &CssProperties, style: &mut ComputedStyle, font_size: f32) {
 
     read!(map, style, Resize, box_mut, resize, |value| {
         as_string(value).map(Arc::from)
+    });
+
+    read!(map, style, Appearance, box_mut, appearance_none, |value| {
+        as_string(value).map(|keyword| keyword.eq_ignore_ascii_case("none"))
     });
 
     read!(map, style, ScrollbarWidth, box_mut, scrollbar_width, |value| as_number(

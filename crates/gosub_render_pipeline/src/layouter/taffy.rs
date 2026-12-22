@@ -15,7 +15,8 @@ use crate::layouter::box_model::Edges;
 use crate::layouter::control_icons;
 use crate::layouter::css_taffy_converter::CssTaffyConverter;
 use crate::layouter::float::{
-    float_side, position_is_out_of_flow, post_process_floats, resolve_bands_in_document_order, FloatBand,
+    float_side, place_floats_in_cell, position_is_out_of_flow, post_process_floats, resolve_bands_in_document_order,
+    FloatBand,
 };
 use crate::layouter::table::{moved_static_offsets, post_process_tables, table_first_baseline};
 use crate::layouter::text::get_text_layout;
@@ -2218,6 +2219,7 @@ impl TaffyLayouter {
         self.populate_boxmodel(layout_tree, cell_layout_id, offset, border_box_width as f64);
 
         self.restore_cell(taffy_id, &original, saved);
+        place_floats_in_cell(layout_tree, cell_layout_id);
 
         if matches!(height, CellHeight::Measure { .. }) {
             let el = layout_tree.get_node_by_id(cell_layout_id)?;
@@ -5412,7 +5414,14 @@ impl TaffyLayouter {
                 }
                 // Content area + the 28px arrow area (padding supplies the insets).
                 let d = geo::Dimension::new(widest.width + 4.0, widest.height.max(font_info.line_height_px()));
-                let chevron = control_icons::chevron(&self.media_store, disabled);
+                // With `appearance: none` the page draws its own arrow, usually as a background.
+                let style = doc.computed_style(node_id);
+                // By its text rather than the tab's scheme, which the page may not support.
+                let ink = style.inherited.color;
+                let dark = u32::from(ink.r) * 299 + u32::from(ink.g) * 587 + u32::from(ink.b) * 114 > 128_000;
+                let chevron = (!style.box_group.appearance_none)
+                    .then(|| control_icons::chevron(&self.media_store, dark, disabled))
+                    .flatten();
                 (FormControl::Select { label, chevron }, d)
             }
             "progress" => {

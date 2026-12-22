@@ -52,6 +52,8 @@ pub struct PaintScene {
     pub media_store: Arc<MediaStore>,
     /// Full laid-out page height in CSS pixels (for scroll clamping on the host).
     pub page_height: f64,
+    /// What shows where the page paints nothing (see [`canvas_color`](crate::tiler::canvas_color)).
+    pub canvas: Option<(f32, f32, f32, f32)>,
 }
 
 /// The same [`TextStyle`] mapping the layouter measured with, so shaping reproduces its box.

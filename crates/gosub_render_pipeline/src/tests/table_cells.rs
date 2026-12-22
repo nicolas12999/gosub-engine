@@ -481,3 +481,32 @@ fn a_float_counts_when_a_cell_is_aligned() {
     assert_eq!(float.y + float.height, cell_box.y + cell_box.height);
     assert_eq!(text.y, float.y);
 }
+
+/// A cell is a block formatting context: it grows to hold its floats, and they do not reach what
+/// comes after the table. DuckDuckGo Lite puts its "Next Page" button in a floated form like this.
+#[test]
+fn a_cell_contains_its_floats() {
+    let (layers, [table, cell, float, after, text]) = lay_out(
+        r#"<html><body style="margin: 0">
+          <table id="table" style="border-spacing: 0; line-height: 10px"><tr>
+            <td style="padding: 0"></td>
+            <td id="cell" style="padding: 0"><form id="float" style="float: left; margin: 0 0 4px"><div style="width: 100px; height: 40px"></div></form></td>
+          </tr></table>
+          <p id="after" style="margin: 0; height: 10px"></p>
+          <table style="border-spacing: 0; line-height: 10px"><tr><td id="text" style="padding: 0">some text</td></tr></table>
+        </body></html>"#,
+        ["table", "cell", "float", "after", "text"],
+    );
+    let [table, cell, float, after] = [table, cell, float, after].map(|id| border_box(&layers, id));
+    assert_eq!(float.y, cell.y);
+    assert_eq!(cell.height, 44.0, "the float and its margin");
+    assert_eq!(table.height, 44.0);
+    assert_eq!(after.y, table.y + table.height);
+    let el = layers.layout_tree.get_node_by_id(text).expect("laid out");
+    assert_eq!(el.box_model.content_box.y, after.y + after.height);
+    assert_eq!(
+        border_box(&layers, el.children[0]).x,
+        0.0,
+        "not pushed aside by the float"
+    );
+}

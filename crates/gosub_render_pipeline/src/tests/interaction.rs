@@ -197,3 +197,28 @@ fn entries_for_deleted_nodes_are_dropped() {
     assert!(ix.control_edit_state(f).is_none());
     assert!(is_red(&adapter, "a"), "the select is back to its default option");
 }
+
+/// A select gets the engine's arrow unless `appearance: none` leaves it to the page.
+#[test]
+fn a_select_without_appearance_has_no_arrow() {
+    use crate::layouter::{ElementContext, FormControl};
+
+    let (layers, selects) = super::overflow_clip::lay_out(
+        r#"<html><head><style>.own { appearance: none }</style></head><body>
+          <select id="native"><option>x</option></select>
+          <select id="own" class="own"><option>x</option></select>
+        </body></html>"#,
+        ["native", "own"],
+    );
+    let arrows = selects.map(|id| {
+        let el = layers.layout_tree.get_node_by_id(id).expect("laid out");
+        match &el.context {
+            ElementContext::FormControl(fc) => match &fc.control {
+                FormControl::Select { chevron, .. } => chevron.is_some(),
+                _ => panic!("not a select"),
+            },
+            _ => panic!("not a form control"),
+        }
+    });
+    assert_eq!(arrows, [true, false]);
+}

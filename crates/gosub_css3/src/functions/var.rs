@@ -38,6 +38,8 @@ pub struct CustomScope<'a> {
     /// This element's values for registered properties that do not inherit.
     pub local: &'a [(String, CssValue)],
     pub registry: Option<&'a PropertyRegistry>,
+    /// Whether `light-dark()` takes its dark branch.
+    pub dark: bool,
 }
 
 impl<'a> CustomScope<'a> {
@@ -58,6 +60,7 @@ impl<'a> From<&'a HashMap<String, CssValue>> for CustomScope<'a> {
             inherited,
             local: &[],
             registry: None,
+            dark: false,
         }
     }
 }
@@ -400,6 +403,7 @@ mod tests {
             inherited: &inherited,
             local: &declared,
             registry: None,
+            dark: false,
         };
         let attr = |_: &[CssValue]| None;
         let mut budget = SubstitutionBudget::for_element();
@@ -438,6 +442,7 @@ mod tests {
             inherited: &inherited,
             local: &declared,
             registry: None,
+            dark: false,
         };
         let attr = |_: &[CssValue]| None;
         let mut budget = SubstitutionBudget::for_element();
@@ -461,6 +466,7 @@ mod tests {
             inherited: &inherited,
             local: &pairs,
             registry: None,
+            dark: false,
         };
         let attr = |_: &[CssValue]| None;
         let mut budget = SubstitutionBudget::for_element();
@@ -486,6 +492,7 @@ mod tests {
             inherited: &inherited,
             local: &pairs,
             registry: None,
+            dark: false,
         };
         let attr = |_: &[CssValue]| None;
         let mut budget = SubstitutionBudget::for_element();
@@ -509,6 +516,7 @@ mod tests {
             inherited: &inherited,
             local: &pairs,
             registry: None,
+            dark: false,
         };
         let attr = |_: &[CssValue]| None;
         let mut budget = SubstitutionBudget::for_element();

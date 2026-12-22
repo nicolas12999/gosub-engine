@@ -346,6 +346,50 @@ pub(crate) mod tests {
     use vello::peniko::{Color, Fill};
     use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene};
 
+    /// `scene` rendered on the GPU onto a clear `w`x`h` texture: the RGBA bytes (premultiplied) of
+    /// each pixel, row by row. `None` when there is no wgpu adapter; anything that fails after
+    /// that fails the test.
+    pub(crate) fn render_scene(scene: &Scene, w: u32, h: u32) -> Option<Vec<[u8; 4]>> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+        let mut renderer = Renderer::new(
+            &device,
+            RendererOptions {
+                antialiasing_support: AaSupport::all(),
+                ..Default::default()
+            },
+        )
+        .expect("renderer");
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scene-test"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let params = RenderParams {
+            base_color: Color::TRANSPARENT,
+            width: w,
+            height: h,
+            antialiasing_method: AaConfig::Area,
+        };
+        renderer
+            .render_to_texture(&device, &queue, scene, &view, &params)
+            .expect("render");
+        let bytes = read_back(&device, &queue, &target, w, h);
+        Some(bytes.as_chunks::<4>().0.to_vec())
+    }
+
     /// Two page tiles rasterized by the Vello rasterizer at 1.1 and composited at 1.1, with a
     /// black bar over page x 250..262 (device px 275..288.2): it runs through the tile edge at
     /// device px 282 with no light column, the tiles neither overlapping nor leaving a gap.

@@ -592,10 +592,12 @@ fn compute_properties<C: HasDocument<CssSystem = Css3System>>(
     } else {
         Vec::new()
     };
+    let dark = media_env.color_scheme == crate::media_query::ColorScheme::Dark;
     let declared_scope = CustomScope {
         inherited: &inherited_custom,
         local: &as_declared,
         registry: registry.as_deref(),
+        dark,
     };
     let attr = |args: &[CssValue]| resolve_attr::<C>(args, doc, id);
     let mut budget = SubstitutionBudget::for_element();
@@ -644,6 +646,48 @@ fn compute_properties<C: HasDocument<CssSystem = Css3System>>(
         inherited: &custom_props,
         local: &custom_local,
         registry: registry.as_deref(),
+        dark,
+    };
+
+    // The user-agent sheet only draws a control dark on a page that says it has a dark scheme
+    // (css-color-adjust-1 §2): a page that knows only the light one sets half the colours of a
+    // control, its background say, and counts on the other half being light.
+    let own_scheme = matched
+        .iter()
+        .flat_map(|matched_rule| {
+            let layer = layer_rank(matched_rule);
+            matched_rule
+                .rule
+                .declarations()
+                .iter()
+                .filter(|decl| decl.property.id() == Some(PropertyId::Longhand(LonghandId::ColorScheme)))
+                .map(move |decl| {
+                    let rank = (
+                        cascade_rank(matched_rule.sheet.origin, decl.important),
+                        tree_rank(matched_rule.depth, decl.important),
+                        matched_rule.attached,
+                        layer_sort_key(layer, decl.important),
+                        matched_rule.specificity,
+                    );
+                    (rank, &decl.value)
+                })
+        })
+        .max_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(_, value)| value);
+    let inherited_scheme = inherited.is_some_and(|parent| parent.dark_scheme);
+    css_map_entry.dark_scheme = match own_scheme {
+        None => inherited_scheme,
+        Some(value) => match css_wide_keyword(value) {
+            Some(CssWide::Initial) => false,
+            Some(_) => inherited_scheme,
+            None => as_tokens(value)
+                .iter()
+                .any(|token| matches!(token, CssValue::String(name) if name.eq_ignore_ascii_case("dark"))),
+        },
+    };
+    let ua_scope = CustomScope {
+        dark: dark && css_map_entry.dark_scheme,
+        ..scope
     };
 
     let mut fix_list = FixList::new();
@@ -698,7 +742,12 @@ fn compute_properties<C: HasDocument<CssSystem = Css3System>>(
                 // here. It takes the per-element path below.
                 ExpandedDeclaration::Pending => {}
             }
-            let value = resolve_functions::<C>(&declaration.value, doc, id, &scope);
+            let scope = if sheet.origin == CssOrigin::UserAgent {
+                &ua_scope
+            } else {
+                &scope
+            };
+            let value = resolve_functions::<C>(&declaration.value, doc, id, scope);
 
             // `content` used to be passed through here without validation, because its
             // grammar could not be matched against the tokens the parser produced - the empty
@@ -1315,12 +1364,10 @@ fn resolve_value(
                 Some(attr(args)?)
             } else if name.eq_ignore_ascii_case("light-dark") || name.eq_ignore_ascii_case("-internal-light-dark") {
                 // Unresolved, the whole declaration fails validation - the UA sheet uses it on
-                // form controls. The scheme is the tab's, from the environment it is styled in.
-                let dark =
-                    crate::media_query::media_environment().color_scheme == crate::media_query::ColorScheme::Dark;
+                // form controls.
                 Some(
                     args.split(|v| matches!(v, CssValue::Comma))
-                        .nth(usize::from(dark))
+                        .nth(usize::from(custom_props.dark))
                         .map_or_else(Vec::new, <[CssValue]>::to_vec),
                 )
             } else {

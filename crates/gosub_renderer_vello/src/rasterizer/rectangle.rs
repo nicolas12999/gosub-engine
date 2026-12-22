@@ -2,6 +2,7 @@ use crate::rasterizer::brush::set_brush;
 use gosub_render_pipeline::common::media::MediaStore;
 use gosub_render_pipeline::painter::commands::border::{per_side_strips, BorderStyle};
 use gosub_render_pipeline::painter::commands::brush::Brush;
+use gosub_render_pipeline::painter::commands::gradient::{Gradient, LinearGradient};
 use gosub_render_pipeline::painter::commands::rectangle::{BlendMode, Rectangle};
 use gosub_render_pipeline::painter::commands::shadow::{self, blur_reach, Shadow};
 use vello::kurbo;
@@ -59,7 +60,9 @@ fn paint_rectangle_content(scene: &mut vello::Scene, rect: &Rectangle, affine: A
         // The brush pads a tile that does not repeat to its edge pixels; clip to the tile's
         // footprint so the padding does not paint past it.
         let footprint = match brush {
-            Brush::Image(_, Some(t)) => t.footprint(rect.rect()),
+            Brush::Image(_, Some(t)) | Brush::Gradient(Gradient::Linear(LinearGradient { tiling: Some(t), .. })) => {
+                t.footprint(rect.rect())
+            }
             _ => None,
         };
         if footprint.is_none_or(|f| f.width > 0.0 && f.height > 0.0) {
@@ -316,4 +319,47 @@ fn setup_inset_path(rect: &Rectangle, inset: f64) -> ShapeEnum {
     }
 
     ShapeEnum::Rect(Rect::new(x0, y0, x1, y1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gosub_render_pipeline::common::geo::Rect as GeoRect;
+    use gosub_render_pipeline::painter::commands::color::Color;
+    use gosub_render_pipeline::painter::commands::gradient::{ColorStop, Tiling};
+
+    /// A gradient tile that does not repeat paints only where it lies. The arrow of a `<select>` is
+    /// often two of them, 5px each; the rest of the box keeps the colour under them.
+    #[test]
+    fn a_gradient_tile_that_does_not_repeat_paints_nothing_past_it() {
+        let stop = |offset| ColorStop {
+            offset,
+            color: Color::from_rgba8(255, 0, 0, 255),
+        };
+        let gradient = LinearGradient {
+            angle_deg: 45.0,
+            stops: vec![stop(0.0), stop(1.0)],
+            tiling: Some(Tiling {
+                tile_size: (5.0, 5.0),
+                position: (20.0, 10.0),
+                repeat: (false, false),
+            }),
+        };
+        let cmd = Rectangle::new(GeoRect::new(0.0, 0.0, 40.0, 40.0))
+            .with_background(Brush::gradient(Gradient::Linear(gradient)));
+        let mut scene = vello::Scene::new();
+        do_paint_rectangle(&mut scene, &cmd, Affine::IDENTITY, &MediaStore::new());
+        let Some(pixels) = crate::gpu_tiles::tests::render_scene(&scene, 40, 40) else {
+            eprintln!("no wgpu adapter - skipping");
+            return;
+        };
+        let painted: Vec<(usize, usize)> = (0..40 * 40)
+            .filter(|&i| pixels[i][3] > 0)
+            .map(|i| (i % 40, i / 40))
+            .collect();
+        assert_eq!(painted.len(), 25, "{painted:?}");
+        assert!(painted
+            .iter()
+            .all(|(x, y)| (20..25).contains(x) && (10..15).contains(y)));
+    }
 }

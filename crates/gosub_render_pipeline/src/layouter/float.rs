@@ -74,9 +74,10 @@ fn clear_sides(doc: &dyn PipelineDocument, id: DomNodeId) -> (bool, bool) {
 
 /// Whether a box establishes a block formatting context, and so grows to contain its floats.
 ///
-/// The `overflow` trigger and `display: flow-root` are recognised; table cells and the other
-/// BFC roots are not modelled by this pipeline yet. The document root always contains its
-/// floats so the page scroll height includes them.
+/// The `overflow` trigger and `display: flow-root` are recognised. A table cell holds its floats
+/// too, but its height is the table's to give: see [`place_floats_in_cell`]. The other BFC roots
+/// are not modelled by this pipeline yet. The document root always contains its floats so the page
+/// scroll height includes them.
 fn establishes_bfc(doc: &dyn PipelineDocument, id: DomNodeId) -> bool {
     let style = doc.computed_style(id);
     (style.has(Prop::Display) && style.box_group.display == Display::FlowRoot)
@@ -175,7 +176,7 @@ pub fn post_process_floats(layout_tree: &mut LayoutTree) -> Vec<PlacedFloat> {
 
     let mut deepest_float_bottom = f64::NEG_INFINITY;
     for id in order.into_iter().rev() {
-        if let Some(bottom) = place_floats_in(&*doc, layout_tree, id, &mut placed) {
+        if let Some(bottom) = place_floats_in(&*doc, layout_tree, id, None, &mut placed) {
             deepest_float_bottom = deepest_float_bottom.max(bottom);
         }
     }
@@ -191,19 +192,58 @@ pub fn post_process_floats(layout_tree: &mut LayoutTree) -> Vec<PlacedFloat> {
         let bottom = root.box_model.content_box.y + root.box_model.content_box.height;
         let growth = deepest_float_bottom - bottom;
         if growth > 0.0 {
-            grow_and_propagate(&*doc, layout_tree, root_id, growth);
+            grow_and_propagate(&*doc, layout_tree, root_id, None, growth);
         }
     }
 
     placed
 }
 
-/// Place the direct floated children of one block container.
+/// Place the floats under a table cell and grow it to hold them: a cell is a block formatting
+/// context (CSS 2 §9.4.1, §10.6.7). For when the table measures the cell, to size its rows by it.
+/// Nothing outside the cell moves, and [`post_process_floats`] still places every float where the
+/// table ends up putting the cell.
+pub fn place_floats_in_cell(layout_tree: &mut LayoutTree, cell: LayoutElementId) {
+    let doc: Arc<dyn PipelineDocument> = Arc::clone(&layout_tree.render_tree.doc);
+
+    // Innermost first, as in `post_process_floats`. What is absolutely positioned takes up no room
+    // in the cell, and neither do the floats in it.
+    let mut order = Vec::new();
+    let mut stack = vec![cell];
+    while let Some(id) = stack.pop() {
+        let Some(el) = layout_tree.arena.get(&id) else {
+            continue;
+        };
+        if id != cell && position_is_out_of_flow(&*doc, el.dom_node_id) {
+            continue;
+        }
+        order.push(id);
+        stack.extend(el.children.iter().copied());
+    }
+
+    let mut lowest = f64::NEG_INFINITY;
+    for id in order.into_iter().rev() {
+        if let Some(bottom) = place_floats_in(&*doc, layout_tree, id, Some(cell), &mut Vec::new()) {
+            lowest = lowest.max(bottom);
+        }
+    }
+    let Some(el) = layout_tree.arena.get(&cell) else {
+        return;
+    };
+    let growth = lowest - (el.box_model.content_box.y + el.box_model.content_box.height);
+    if growth > 0.0 {
+        grow_and_propagate(&*doc, layout_tree, cell, Some(cell), growth);
+    }
+}
+
+/// Place the direct floated children of one block container. What grows does so up to `within`, or
+/// the root (see [`grow_and_propagate`]).
 /// Returns the bottom of the lowest float placed here, if any.
 fn place_floats_in(
     doc: &dyn PipelineDocument,
     layout_tree: &mut LayoutTree,
     container_id: LayoutElementId,
+    within: Option<LayoutElementId>,
     placed: &mut Vec<PlacedFloat>,
 ) -> Option<f64> {
     let container = layout_tree.arena.get(&container_id)?;
@@ -263,7 +303,7 @@ fn place_floats_in(
             Role::OutOfFlow => continue,
             Role::InFlow(clear_left, clear_right) => {
                 if clear_left || clear_right {
-                    apply_clear(doc, layout_tree, &ctx, child_id, clear_left, clear_right);
+                    apply_clear(doc, layout_tree, &ctx, child_id, within, clear_left, clear_right);
                 }
                 if let Some(child) = layout_tree.arena.get(&child_id) {
                     let mb = child.box_model.margin_box;
@@ -380,7 +420,7 @@ fn place_floats_in(
             let content_bottom = container.box_model.content_box.y + container.box_model.content_box.height;
             let growth = lowest - content_bottom;
             if growth > 0.0 {
-                grow_and_propagate(doc, layout_tree, container_id, growth);
+                grow_and_propagate(doc, layout_tree, container_id, within, growth);
             }
         }
     }
@@ -394,6 +434,7 @@ fn apply_clear(
     layout_tree: &mut LayoutTree,
     ctx: &FloatContext,
     child_id: LayoutElementId,
+    within: Option<LayoutElementId>,
     clear_left: bool,
     clear_right: bool,
 ) {
@@ -419,7 +460,7 @@ fn apply_clear(
     layout_tree.shift_subtree(child_id, 0.0, delta);
     shift_following_siblings(layout_tree, child_id, delta);
     if let Some(parent) = layout_tree.arena.get(&child_id).and_then(|el| el.parent) {
-        grow_and_propagate(doc, layout_tree, parent, delta);
+        grow_and_propagate(doc, layout_tree, parent, within, delta);
     }
 }
 
@@ -435,8 +476,14 @@ fn is_out_of_flow(doc: &dyn PipelineDocument, id: DomNodeId) -> bool {
 /// The walk stops at the first out-of-flow box. A float's height does not contribute to its
 /// parent and does not push its siblings down - without that stop, a tall float growing to contain
 /// its own floats would drag every later sibling (such as the next column of a multi-column float
-/// layout) down the page with it.
-fn grow_and_propagate(doc: &dyn PipelineDocument, layout_tree: &mut LayoutTree, id: LayoutElementId, delta: f64) {
+/// layout) down the page with it. It also stops at `within`, which grows and moves nothing.
+fn grow_and_propagate(
+    doc: &dyn PipelineDocument,
+    layout_tree: &mut LayoutTree,
+    id: LayoutElementId,
+    within: Option<LayoutElementId>,
+    delta: f64,
+) {
     if delta <= 0.0 {
         return;
     }
@@ -454,7 +501,7 @@ fn grow_and_propagate(doc: &dyn PipelineDocument, layout_tree: &mut LayoutTree, 
         if let Some(el) = layout_tree.arena.get(&node_id) {
             out_of_flow = is_out_of_flow(doc, el.dom_node_id);
         }
-        if out_of_flow {
+        if out_of_flow || within == Some(node_id) {
             return;
         }
         shift_following_siblings(layout_tree, node_id, delta);
