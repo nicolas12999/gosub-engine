@@ -307,10 +307,101 @@ fn find_title<C: RenderConfiguration>(doc: &EngineDocument<C>, node_id: NodeId) 
     None
 }
 
+/// What the first valid `<meta http-equiv="refresh">` of the document asks for: how long to
+/// wait, and the URL to load then - `None` for the document's own (HTML, "declarative refresh").
+pub(crate) fn meta_refresh<C: RenderConfiguration>(
+    doc: &EngineDocument<C>,
+) -> Option<(std::time::Duration, Option<String>)> {
+    fn walk<C: RenderConfiguration>(
+        doc: &EngineDocument<C>,
+        node: NodeId,
+    ) -> Option<(std::time::Duration, Option<String>)> {
+        doc.children(node).iter().find_map(|&child| {
+            let refreshes = doc.tag_name(child).is_some_and(|t| t.eq_ignore_ascii_case("meta"))
+                && doc
+                    .attribute(child, "http-equiv")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("refresh"));
+            refreshes
+                .then(|| doc.attribute(child, "content").and_then(parse_refresh))
+                .flatten()
+                .or_else(|| walk::<C>(doc, child))
+        })
+    }
+    walk::<C>(doc, doc.root())
+}
+
+/// The `content` of a refresh: `5`, `5; url=/next`, `0;URL='/next'`, `0, /next`.
+fn parse_refresh(content: &str) -> Option<(std::time::Duration, Option<String>)> {
+    let content = content.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let digits = content.len() - content.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let (seconds, rest) = content.split_at(digits);
+    if seconds.is_empty() && !rest.starts_with('.') {
+        return None;
+    }
+    // Only digits, so what does not fit is a wait longer than any page is open.
+    let seconds = if seconds.is_empty() {
+        0
+    } else {
+        seconds.parse::<u32>().unwrap_or(u32::MAX)
+    };
+    let wait = std::time::Duration::from_secs(seconds.into());
+
+    let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let space = |c: char| c.is_ascii_whitespace();
+    if !rest.is_empty() && !rest.starts_with(|c: char| space(c) || c == ';' || c == ',') {
+        return None;
+    }
+    let rest = rest.trim_start_matches(space);
+    let rest = rest.strip_prefix([';', ',']).unwrap_or(rest).trim_start_matches(space);
+    if rest.is_empty() {
+        return Some((wait, None));
+    }
+    // `url=` is optional; without its `=`, those letters are the start of the URL itself.
+    let url = rest
+        .get(..3)
+        .filter(|name| name.eq_ignore_ascii_case("url"))
+        .and_then(|_| rest[3..].trim_start_matches(space).strip_prefix('='))
+        .map_or(rest, |url| url.trim_start_matches(space));
+    let url = match url.chars().next() {
+        Some(quote @ ('\'' | '"')) => url[1..].split(quote).next().unwrap_or_default(),
+        _ => url,
+    };
+    Some((wait, Some(url.trim_end_matches(space).to_string())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gosub_sonar::ReferrerPolicy;
+
+    #[test]
+    fn a_refresh_is_a_wait_and_maybe_a_url() {
+        let refresh = |content: &str| parse_refresh(content).map(|(wait, url)| (wait.as_secs(), url));
+        let to = |wait, url: &str| Some((wait, Some(url.to_string())));
+        assert_eq!(refresh("5"), Some((5, None)));
+        assert_eq!(refresh(" 5.9 ; "), Some((5, None)));
+        assert_eq!(refresh("0;URL=https://a.test/?b=c"), to(0, "https://a.test/?b=c"));
+        assert_eq!(refresh("3 , url = '/next' and more"), to(3, "/next"));
+        assert_eq!(refresh("1; /next"), to(1, "/next"));
+        assert_eq!(refresh("1; urls/next"), to(1, "urls/next"));
+        assert_eq!(refresh(".5;url=/é"), to(0, "/é"));
+        assert_eq!(refresh("99999999999"), Some((u32::MAX.into(), None)));
+        for wrong in ["", "url=/next", "-1;url=/next", "5x;url=/next"] {
+            assert_eq!(refresh(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_refresh_is_found_anywhere_in_the_document() {
+        let refresh =
+            |html: &str| meta_refresh::<DefaultRenderConfig>(&gosub_html5::html_compile::<DefaultRenderConfig>(html));
+        let wait = |secs| Some((std::time::Duration::from_secs(secs), None));
+        assert_eq!(
+            refresh("<meta http-equiv=REFRESH content=x><p><meta http-equiv=refresh content=2>"),
+            wait(2)
+        );
+        assert_eq!(refresh("<meta name=refresh content=2>"), None);
+    }
 
     fn policy_of(html: &str) -> Option<ReferrerPolicy> {
         let doc = gosub_html5::html_compile::<DefaultRenderConfig>(html);

@@ -7675,6 +7675,12 @@ mod tests {
                         form("/keep")
                     } else if path == "/dlform" {
                         form("/dl")
+                    } else if path == "/moved" {
+                        "<body><noscript><META http-equiv='refresh' content=\"0;URL=/a\"></noscript></body>".into()
+                    } else if path == "/later" {
+                        "<head><meta http-equiv=refresh content='1;url=/a'></head>".into()
+                    } else if path == "/wrong" {
+                        "<head><meta http-equiv=refresh content='0;url=file:///etc/hostname'></head>".into()
                     } else {
                         format!("<html><head><title>{path}</title></head><body style=\"height:5000px\">{path}</body></html>")
                     };
@@ -8621,6 +8627,34 @@ mod tests {
         .await;
         assert!(cancelled.is_ok(), "no Cancelled for the load the restore replaced");
         engine.shutdown().await.expect("shutdown");
+    }
+
+    /// A page that redirects with a refresh, as search engines do in `<noscript>`, is replaced
+    /// by its target, in the history too; one the user leaves first is not.
+    #[tokio::test]
+    async fn a_refresh_takes_the_place_of_its_page() {
+        let (port, _) = history_site().await;
+        let page = |p: &str| format!("http://127.0.0.1:{port}/{p}");
+        let (_engine, mut events, tab) = script_tab(false).await;
+        let entries = |tab: &crate::tab::TabHandle| {
+            let history = tab.history().snapshot();
+            history.entries.iter().map(|e| e.url.to_string()).collect::<Vec<_>>()
+        };
+
+        for p in ["b", "moved"] {
+            tab.navigate(page(p)).await.expect("navigate");
+            assert_eq!(finished_url(&mut events).await, page(p));
+        }
+        assert_eq!(finished_url(&mut events).await, page("a"));
+        assert_eq!(entries(&tab), [page("b"), page("a")]);
+
+        // The second one is still waiting when the user goes elsewhere.
+        for p in ["later", "c", "wrong"] {
+            tab.navigate(page(p)).await.expect("navigate");
+            assert_eq!(finished_url(&mut events).await, page(p));
+        }
+        let more = tokio::time::timeout(Duration::from_millis(1500), finished_url(&mut events)).await;
+        assert!(more.is_err(), "a refresh that was left or not allowed loaded {more:?}");
     }
 
     #[tokio::test]

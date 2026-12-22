@@ -54,6 +54,22 @@ const MAX_FAVICON_BYTES: usize = 512 * 1024;
 /// fingers stop.
 const PINCH_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
 
+/// When the document at `page` is to be replaced and by what, if a page may go there. One that
+/// reloads itself waits at least a second, so that it does not keep the network busy.
+fn refresh_at(page: &Url, wait: Duration, target: Option<&str>) -> Option<(tokio::time::Instant, Url)> {
+    let url = target.map_or_else(|| Ok(page.clone()), |t| page.join(t)).ok()?;
+    if !crate::engine::tab::page_may_navigate(page, &url) {
+        log::debug!("refresh to {url} not followed: scheme not allowed from a page");
+        return None;
+    }
+    let wait = if url == *page {
+        wait.max(Duration::from_secs(1))
+    } else {
+        wait
+    };
+    Some((tokio::time::Instant::now() + wait, url))
+}
+
 /// Move an accepted offer's spooled body to `target_path`, returning the bytes written.
 /// Blocking; callers run it on the blocking pool.
 ///
@@ -423,6 +439,9 @@ pub struct TabWorker<C: RenderConfiguration> {
     /// the renders that follow do not fetch it again. Cleared when a navigation
     /// commits a new document.
     remote_favicon: Option<Url>,
+    /// When the document shown asked to be replaced, and by what (`<meta http-equiv="refresh">`).
+    /// Only for documents parsed here: a renderer process does not report it.
+    refresh: Option<(tokio::time::Instant, Url)>,
     /// The history entry the shown page is on: the one its document was
     /// committed to, or a fragment navigation's since. A traversal moves the
     /// cursor before its load commits, and a title the renderer reports
@@ -565,6 +584,7 @@ impl<C: RenderConfiguration> TabWorker<C> {
             downloads: std::collections::HashMap::new(),
             next_offer: 0,
             remote_favicon: None,
+            refresh: None,
             document_entry: None,
             stand_in: false,
         }
@@ -725,6 +745,10 @@ impl<C: RenderConfiguration> TabWorker<C> {
                         }
                     }
                 }
+
+                // The document asked for another to take its place
+                _ = tokio::time::sleep_until(self.refresh.as_ref().map_or_else(tokio::time::Instant::now, |r| r.0)),
+                    if self.refresh.is_some() => self.run_refresh(),
 
                 // The answer of a script that ran in the renderer
                 Some(reply) = self.remote_script_inbox.recv() => self.on_remote_script_reply(reply),
@@ -982,8 +1006,11 @@ impl<C: RenderConfiguration> TabWorker<C> {
                     .map(|a| a.cancel.clone());
                 // scripts still running in the page this one replaces answer with an error
                 self.script_page += 1;
+                self.refresh = None;
                 match (doc, source) {
                     (Some(doc), source) => {
+                        self.refresh = crate::html::meta_refresh::<C>(&doc)
+                            .and_then(|(wait, url)| refresh_at(&final_url, wait, url.as_deref()));
                         // the thread the document's own scripts ran on, if it had any to run
                         self.script = adopt_pending(&mut self.pending_script, nav_id);
                         self.document_in_renderer = false;
@@ -2098,6 +2125,7 @@ impl<C: RenderConfiguration> TabWorker<C> {
                     log::warn!("Cancelling in-flight load for tab {:?}", self.tab_id);
                     load.cancel.cancel();
                 }
+                self.refresh = None;
                 ControlFlow::Continue
             }
             TabCommand::RenderDownload { offer } => {
@@ -2834,6 +2862,24 @@ impl<C: RenderConfiguration> TabWorker<C> {
             HistoryIntent::Push,
             initiator.as_ref(),
             referrer_policy,
+            CacheMode::Default,
+        );
+    }
+
+    /// Load what the document's `<meta http-equiv="refresh">` named. It takes the document's
+    /// place in the history: going back to one that redirects would only lead here again.
+    fn run_refresh(&mut self) {
+        let Some((_, url)) = self.refresh.take() else {
+            return;
+        };
+        let initiator = self.current_url.clone();
+        self.navigate_request(
+            url,
+            Method::GET,
+            None,
+            HistoryIntent::Replace,
+            initiator.as_ref(),
+            None,
             CacheMode::Default,
         );
     }
@@ -4191,8 +4237,9 @@ impl<C: RenderConfiguration> TabWorker<C> {
         Ok(true)
     }
 
-    /// Cancel the current navigation (if any)
+    /// Cancel the current navigation (if any), and the one the document asked for later.
     fn cancel_current_nav(&mut self) {
+        self.refresh = None;
         if let Some(active) = self.active_nav.take() {
             log::warn!(
                 "Cancelling active navigation for tab {:?} nav {:?}",
